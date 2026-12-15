@@ -1,1 +1,10 @@
-car_name = "car1";
+-- EXAMPLE ONLY -- OBVIOUSLY WRONG PLACEHOLDER VALUES!
+-- Copy to car.lua or run Tutorial 4 (`airfield project up car_calibration`)
+-- to generate real values calibrated for your car.
+-- Course staff: these sentinel values indicate car.lua was NOT calibrated.
+car_name = "EXAMPLE_UNCALIBRATED_CAR";
+steering_angle_to_servo_offset = 0.9999;
+steering_angle_to_servo_gain = -9.9999;
+max_steering_angle = 0.0001;
+speed_to_erpm_offset = 99999.0;
+speed_to_erpm_gain = 99999.0;
