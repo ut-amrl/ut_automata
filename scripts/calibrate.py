@@ -30,6 +30,7 @@ import time
 import math
 import numpy as np
 import os
+import socket
 from pathlib import Path
 from geometry_msgs.msg import Twist
 
@@ -429,7 +430,7 @@ class VESCCalibrator(Node):
                     content = f.read()
             except FileNotFoundError:
                 # Create new file with car_name if it doesn't exist
-                content = 'car_name = "orin12";\n\n'
+                content = f'car_name = "{socket.gethostname()}";\n\n'
             
             # Check if steering_angle_to_servo_offset already exists in the file
             pattern = r'(steering_angle_to_servo_offset\s*=\s*)([0-9.]+)([;]?[^\n]*)'
@@ -463,7 +464,7 @@ class VESCCalibrator(Node):
                     content = f.read()
             except FileNotFoundError:
                 # Create new file with car_name if it doesn't exist
-                content = 'car_name = "orin12";\n\n'
+                content = f'car_name = "{socket.gethostname()}";\n\n'
             
             # Check if steering_angle_to_servo_gain already exists in the file
             pattern = r'(steering_angle_to_servo_gain\s*=\s*)([-0-9.]+)([;]?[^\n]*)'
@@ -497,7 +498,7 @@ class VESCCalibrator(Node):
                     content = f.read()
             except FileNotFoundError:
                 # Create new file with car_name if it doesn't exist
-                content = 'car_name = "orin12";\n\n'
+                content = f'car_name = "{socket.gethostname()}";\n\n'
             
             # Check if speed_to_erpm_offset already exists in the file
             pattern = r'(speed_to_erpm_offset\s*=\s*)([-0-9.]+)([;]?[^\n]*)'
@@ -531,7 +532,7 @@ class VESCCalibrator(Node):
                     content = f.read()
             except FileNotFoundError:
                 # Create new file with car_name if it doesn't exist
-                content = 'car_name = "orin12";\n\n'
+                content = f'car_name = "{socket.gethostname()}";\n\n'
             
             # Check if speed_to_erpm_gain already exists in the file
             pattern = r'(speed_to_erpm_gain\s*=\s*)([-0-9.]+)([;]?[^\n]*)'
@@ -565,7 +566,7 @@ class VESCCalibrator(Node):
                     content = f.read()
             except FileNotFoundError:
                 # Create new file with car_name if it doesn't exist
-                content = 'car_name = "orin12";\n\n'
+                content = f'car_name = "{socket.gethostname()}";\n\n'
             
             # Check if max_steering_angle already exists in the file
             pattern = r'(max_steering_angle\s*=\s*)([-0-9.]+)([;]?[^\n]*)'
@@ -876,8 +877,8 @@ class VESCCalibrator(Node):
         print(f"\nCommanded steering angle: {commanded_steering_angle:.4f} rad ({math.degrees(commanded_steering_angle):.2f}°)")
         print(f"Actual steering angle: {actual_steering_angle:.4f} rad ({math.degrees(actual_steering_angle):.2f}°)")
         
-        # The current gain from vesc.lua
-        current_gain = -0.9015
+        # Read the active steering gain from car.lua (or vesc.lua fallback)
+        _, current_gain = self.read_vesc_config()
         
         # Calculate correction factor
         # If actual < commanded, car turns tighter → servo is moving more → gain magnitude is too high
