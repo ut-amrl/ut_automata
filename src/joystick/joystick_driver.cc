@@ -325,17 +325,19 @@ bool HasWorkingBluetoothctl() {
 void PrintManualPairingInstructions(bool btctl_unavailable) {
   std::cout << "\n=== Manual Controller Pairing Instructions ===" << std::endl;
   if (btctl_unavailable) {
-    std::cout << "NOTE: Bluetooth pairing is not available inside this container, "
-                 "and Docker does not hot-plug new /dev/input/js* devices after startup."
+    std::cout << "NOTE: Bluetooth pairing runs on the host (not inside this container).\n"
+                 "Once paired/connected, this node will attach automatically when "
+                 "/dev/input/js* appears."
               << std::endl;
   }
   std::cout << "\nIn a plain SSH shell on the car (not inside a container):\n"
-            << "  1. Run the 1-command pairing command from ~/roboracer_ws:\n"
+            << "  1. Pair a new controller from ~/roboracer_ws:\n"
             << "       airfield run pair-joystick\n"
-            << "     (Or plug the PS4 controller in over USB directly.)\n"
+            << "     (Or power on a previously paired controller, or plug it in over USB.)\n"
             << "  2. Confirm a controller node appeared on the host (usually /dev/input/js1,\n"
             << "     since /dev/input/js0 is the touchscreen):  ls -l /dev/input/js*\n"
-            << "  3. Restart the Airfield plan so the new controller is picked up:\n"
+            << "  3. If you are on an older Airfield version that does not mount\n"
+            << "     /dev/input for hot-plugging, restart the plan:\n"
             << "       airfield project down && airfield project up <plan>\n"
             << std::endl;
 }

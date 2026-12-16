@@ -48,8 +48,9 @@ colcon_args: --cmake-args -DCMAKE_BUILD_MODE=Hardware
 # (vesc.lua i2c_bus_number=7), else "failed to open /dev/i2c-7" + IMU fusion off;
 # /dev/input (whole dir, not just js0): the ILITEK touchscreen permanently
 # owns js0, so a game controller enumerates as js1+ — passing only js0 hides
-# the real controller. Docker maps every node present at container START;
-# there is no hotplug, so the controller must be on before the plan comes up.
+# the real controller. Airfield bind-mounts /dev/input with --device-cgroup-rule
+# 'c 13:* rmw' on Docker/Podman so hot-plugged Bluetooth/USB controllers appear
+# dynamically inside running containers without restarting the plan.
 # /dev/input/js* is root:input -> GID 996.
 # /dev/ttyUSB0 is the Slamtec RPLIDAR C1's USB-serial bridge (root:dialout, so
 # GID 20 above already grants access). airfield skips absent devices, so this
