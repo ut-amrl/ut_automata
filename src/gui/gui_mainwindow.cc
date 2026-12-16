@@ -22,12 +22,16 @@
 #include <arpa/inet.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/socket.h>
+#include <sys/statvfs.h>
+#include <sys/time.h>
 #include <sys/types.h>
+#include <sys/un.h>
+#include <sys/utsname.h>
 #include <ifaddrs.h>
 #include <netinet/in.h>
 #include <string.h>
 #include <unistd.h>
-#include <sys/statvfs.h>
 
 #include "gui_mainwindow.h"
 
@@ -54,10 +58,14 @@
 #include <QSizePolicy>
 #include <QProcess>
 #include <QDir>
+#include <QFileInfo>
 #include <QTextStream>
 #include <QFile>
-#include <QTemporaryFile>
-#include <QMessageBox>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
+#include <QScrollArea>
 
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/image.hpp"
@@ -80,6 +88,140 @@ ut_automata_gui::StatusLed* joystick_led_ = nullptr;
 ut_automata_gui::StatusLed* lidar_led_ = nullptr;
 ut_automata_gui::RealStatus* throttle_status_ = nullptr;
 ut_automata_gui::RealStatus* steering_status_ = nullptr;
+
+string GetWorkspaceDir() {
+  const QByteArray env_ws = qgetenv("ROBORACER_WS");
+  if (!env_ws.isEmpty()) {
+    return env_ws.toStdString();
+  }
+  return QDir::homePath().toStdString() + "/roboracer_ws";
+}
+
+string GetPlanControlSocketPath() {
+  const QByteArray env_sock = qgetenv("ROBORACER_PLAN_SOCKET");
+  if (!env_sock.isEmpty()) {
+    return env_sock.toStdString();
+  }
+  return "/run/user/" + std::to_string(static_cast<unsigned long>(getuid())) +
+         "/roboracer-plan-control/control.sock";
+}
+
+bool IsArm64Host() {
+  struct utsname info;
+  if (uname(&info) != 0) {
+    return false;
+  }
+  const string machine(info.machine);
+  return machine == "aarch64" || machine == "arm64";
+}
+
+vector<string> DiscoverLocalAirfieldPlans() {
+  vector<string> plans;
+  const QDir plans_dir(QString::fromStdString(GetWorkspaceDir() + "/plans"));
+  if (!plans_dir.exists()) {
+    return plans;
+  }
+  const QFileInfoList entries =
+      plans_dir.entryInfoList(QStringList() << "*.yaml", QDir::Files, QDir::Name);
+  static const QRegularExpression kWindowsRe("(^|\\n)windows:");
+  static const QRegularExpression kSimulatorRe("(^|\\n)\\s*-?\\s*package:\\s*simulator\\b");
+  const bool arm64 = IsArm64Host();
+  for (const QFileInfo& entry : entries) {
+    QFile file(entry.absoluteFilePath());
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+      continue;
+    }
+    const QString text = QString::fromUtf8(file.readAll());
+    if (!kWindowsRe.match(text).hasMatch()) {
+      continue;
+    }
+    if (arm64 && kSimulatorRe.match(text).hasMatch()) {
+      continue;
+    }
+    plans.push_back(entry.completeBaseName().toStdString());
+  }
+  std::sort(plans.begin(), plans.end());
+  return plans;
+}
+
+bool SendPlanControlRequest(const QJsonObject& req, QJsonObject* resp) {
+  const string sock_path = GetPlanControlSocketPath();
+  if (sock_path.size() >= sizeof(sockaddr_un::sun_path)) {
+    return false;
+  }
+
+  const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (fd < 0) {
+    return false;
+  }
+
+  struct timeval tv;
+  tv.tv_sec = 0;
+  tv.tv_usec = 500000;
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+  struct sockaddr_un addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sun_family = AF_UNIX;
+  snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", sock_path.c_str());
+
+  if (connect(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) != 0) {
+    close(fd);
+    return false;
+  }
+
+  QByteArray payload = QJsonDocument(req).toJson(QJsonDocument::Compact);
+  payload.append('\n');
+  ssize_t total_sent = 0;
+  while (total_sent < payload.size()) {
+    const ssize_t n =
+        send(fd, payload.constData() + total_sent, payload.size() - total_sent, 0);
+    if (n <= 0) {
+      close(fd);
+      return false;
+    }
+    total_sent += n;
+  }
+
+  QByteArray response_buf;
+  char buf[4096];
+  while (true) {
+    const ssize_t n = recv(fd, buf, sizeof(buf), 0);
+    if (n <= 0) {
+      break;
+    }
+    response_buf.append(buf, static_cast<int>(n));
+    if (response_buf.contains('\n')) {
+      break;
+    }
+  }
+  close(fd);
+
+  const int nl = response_buf.indexOf('\n');
+  if (nl >= 0) {
+    response_buf.truncate(nl);
+  }
+  if (response_buf.isEmpty()) {
+    return false;
+  }
+
+  QJsonParseError err;
+  const QJsonDocument doc = QJsonDocument::fromJson(response_buf, &err);
+  if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+    return false;
+  }
+  *resp = doc.object();
+  return true;
+}
+
+string GetCallerDisplay() {
+  const string display = qgetenv("DISPLAY").trimmed().toStdString();
+  if (display.rfind(":0", 0) == 0) {
+    return ":0";
+  }
+  return display;
+}
 
 vector<string> GetIPAddresses(bool ignore_lo) {
   static const bool kGetIPV6 = false;
@@ -321,6 +463,9 @@ MainWindow::MainWindow(QWidget* parent) :
     status_label_(nullptr),
     disk_space_bar_(nullptr),
     stop_config_button_(nullptr),
+    config_buttons_layout_(nullptr),
+    config_status_label_(nullptr),
+    config_busy_(false),
     recording_led_(nullptr),
     recorder_widget_(nullptr) {
   this->setWindowTitle("UT AUTOmataGUI");
@@ -368,46 +513,44 @@ MainWindow::MainWindow(QWidget* parent) :
     // Create main horizontal layout
     QHBoxLayout* main_config_layout = new QHBoxLayout();
     
-    // Left side - Tmux configurations
+    // Left side - Airfield plans in a scrollable column for 800x480 touchscreen
     QWidget* left_widget = new QWidget();
     QVBoxLayout* left_layout = new QVBoxLayout();
-    QLabel* config_label = new QLabel("Available Configurations:");
+    QLabel* config_label = new QLabel("Available Airfield Plans:");
     config_label->setFont(font);
     left_layout->addWidget(config_label);
     
-    // Get tmux configuration names (excluding "sim")
-    tmux_config_names_.clear();
-    tmux_config_buttons_.clear();
-    QDir tmux_dir("/home/orin/roboracer_ws/tmux");
-    QStringList subdirs = tmux_dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
-    
-    for (const QString& subdir : subdirs) {
-      if (subdir != "sim") {
-        tmux_config_names_.push_back(subdir.toStdString());
-        QPushButton* config_button = new QPushButton(subdir);
-        config_button->setFont(font);
-        config_button->setSizePolicy(expanding_policy);
-        config_button->setCheckable(true);
-        connect(config_button, SIGNAL(clicked()), this, SLOT(StartTmuxConfiguration()));
-        tmux_config_buttons_.push_back(config_button);
-        left_layout->addWidget(config_button);
-      }
-    }
-    
-    left_layout->addStretch();
+    QScrollArea* plans_scroll = new QScrollArea();
+    plans_scroll->setWidgetResizable(true);
+    plans_scroll->setFrameShape(QFrame::NoFrame);
+    QWidget* buttons_container = new QWidget();
+    config_buttons_layout_ = new QVBoxLayout(buttons_container);
+    config_buttons_layout_->setContentsMargins(0, 0, 8, 0);
+    config_buttons_layout_->setSpacing(8);
+    config_buttons_layout_->addStretch();
+    plans_scroll->setWidget(buttons_container);
+    left_layout->addWidget(plans_scroll, 1);
     left_widget->setLayout(left_layout);
     
-    // Right side - Control buttons
+    // Right side - Control buttons and status
     QWidget* right_widget = new QWidget();
     QVBoxLayout* right_layout = new QVBoxLayout();
     
     stop_config_button_ = new QPushButton("Stop Configuration");
     stop_config_button_->setFont(font);
+    stop_config_button_->setFocusPolicy(Qt::NoFocus);
     stop_config_button_->setSizePolicy(expanding_policy);
     stop_config_button_->setEnabled(false);  // Initially disabled
-    connect(stop_config_button_, SIGNAL(clicked()), this, SLOT(StopTmuxConfiguration()));
+    connect(stop_config_button_, SIGNAL(clicked()), this, SLOT(StopAirfieldConfiguration()));
     
+    QFont status_font("Arial", 14);
+    config_status_label_ = new QLabel("");
+    config_status_label_->setFont(status_font);
+    config_status_label_->setWordWrap(true);
+    config_status_label_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+
     right_layout->addWidget(stop_config_button_);
+    right_layout->addWidget(config_status_label_);
     right_layout->addStretch();  // Fill remaining space
     right_widget->setLayout(right_layout);
     
@@ -588,7 +731,7 @@ void Exec(const string& cmd) {
 }
 
 void MainWindow::StartCar() {
-  Exec("cd $HOME/roboracer_ws/tmux/teleop && tmuxinator");
+  Exec("cd \"" + GetWorkspaceDir() + "\" && airfield project up teleop");
 }
 
 void MainWindow::StartRos() {
@@ -619,7 +762,7 @@ void MainWindow::UpdateIP() {
     disk_space_bar_->UpdateDiskSpace(used_gb, total_gb);
   }
   
-  UpdateTmuxConfigurations();
+  UpdateAirfieldConfigurations();
 }
 
 void MainWindow::UpdateStatus(int mode, 
@@ -672,156 +815,265 @@ void MainWindow::UpdateStatusSlot(int mode,
   imu_led_->SetStatus(imu_okay);
   throttle_status_->SetValue(throttle);
   steering_status_->SetValue(-steering);
-  // drive_led_->update();
-  // lidar_led_->update();
-  // joystick_led_->update();
 }
 
 void MainWindow::UpdateCameraSlot(const QPixmap& image) {
   camera_display_->UpdateImage(image);
 }
 
-void MainWindow::UpdateTmuxConfigurations() {
-  // Get list of running tmux sessions
+void MainWindow::RebuildConfigurationButtons(const vector<string>& plans) {
+  if (plans == config_names_ || !config_buttons_layout_) {
+    return;
+  }
+
+  QLayoutItem* item = nullptr;
+  while ((item = config_buttons_layout_->takeAt(0)) != nullptr) {
+    if (QWidget* w = item->widget()) {
+      delete w;
+    }
+    delete item;
+  }
+  config_buttons_.clear();
+  config_names_ = plans;
+
+  QFont btn_font("Arial", 15);
+  QSizePolicy btn_policy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  for (const string& plan : config_names_) {
+    QPushButton* config_button = new QPushButton(QString::fromStdString(plan));
+    config_button->setFont(btn_font);
+    config_button->setMinimumHeight(44);
+    config_button->setSizePolicy(btn_policy);
+    config_button->setCheckable(true);
+    config_button->setFocusPolicy(Qt::NoFocus);
+    connect(config_button, SIGNAL(clicked()), this, SLOT(StartAirfieldConfiguration()));
+    config_buttons_.push_back(config_button);
+    config_buttons_layout_->addWidget(config_button);
+  }
+  config_buttons_layout_->addStretch();
+}
+
+void MainWindow::UpdateAirfieldConfigurations() {
+  QJsonObject resp;
+  if (SendPlanControlRequest(QJsonObject{{"action", "status"}}, &resp) &&
+      resp.value("ok").toBool()) {
+    vector<string> plans;
+    const QJsonArray plans_arr = resp.value("plans").toArray();
+    for (const QJsonValue& val : plans_arr) {
+      const string name = val.toString().toStdString();
+      if (!name.empty()) {
+        plans.push_back(name);
+      }
+    }
+    RebuildConfigurationButtons(plans);
+
+    running_configs_.clear();
+    const QJsonArray running_arr = resp.value("running").toArray();
+    for (const QJsonValue& val : running_arr) {
+      const string name = val.toString().toStdString();
+      if (!name.empty()) {
+        running_configs_.push_back(name);
+      }
+    }
+
+    config_busy_ = resp.value("busy").toBool();
+    const QString busy_action = resp.value("busy_action").toString();
+    const QString last_error = resp.value("last_error").toString();
+
+    for (size_t i = 0; i < config_buttons_.size(); ++i) {
+      const bool is_running =
+          std::find(running_configs_.begin(), running_configs_.end(), config_names_[i]) !=
+          running_configs_.end();
+      config_buttons_[i]->setChecked(is_running);
+      config_buttons_[i]->setEnabled(!config_busy_);
+      QString text = QString::fromStdString(config_names_[i]);
+      if (is_running) {
+        text += " (Running)";
+      }
+      config_buttons_[i]->setText(text);
+    }
+
+    stop_config_button_->setEnabled(!config_busy_ && !running_configs_.empty());
+    if (config_status_label_) {
+      if (config_busy_) {
+        config_status_label_->setText("Busy: " + busy_action);
+      } else if (!last_error.isEmpty()) {
+        config_status_label_->setText("Error: " + last_error);
+      } else if (!running_configs_.empty()) {
+        QStringList running_list;
+        for (const string& name : running_configs_) {
+          running_list << QString::fromStdString(name);
+        }
+        config_status_label_->setText("Running: " + running_list.join(", "));
+      } else {
+        config_status_label_->setText("Idle (no plan running)");
+      }
+    }
+    return;
+  }
+
+  // Fallback when host plan-control daemon socket is unavailable
+  const vector<string> plans = DiscoverLocalAirfieldPlans();
+  RebuildConfigurationButtons(plans);
+
+  const bool in_container = !qgetenv("IN_AIRFIELD_CONTAINER").isEmpty();
+  if (in_container) {
+    running_configs_.clear();
+    config_busy_ = false;
+    for (size_t i = 0; i < config_buttons_.size(); ++i) {
+      config_buttons_[i]->setChecked(false);
+      config_buttons_[i]->setEnabled(false);
+      config_buttons_[i]->setText(QString::fromStdString(config_names_[i]));
+    }
+    stop_config_button_->setEnabled(false);
+    if (config_status_label_) {
+      config_status_label_->setText(
+          "Host plan controller offline\n(start roboracer-plan-control.service)");
+    }
+    return;
+  }
+
   QProcess process;
-  process.start("tmux", QStringList() << "ls");
+  process.start("tmux", QStringList() << "list-sessions" << "-F" << "#{session_name}");
   process.waitForFinished(1000);
-  
-  std::vector<std::string> running_sessions;
-  bool any_session_running = false;
-  
+  vector<string> tmux_sessions;
   if (process.exitCode() == 0) {
-    QString output = process.readAllStandardOutput();
-    QStringList sessions = output.split('\n', Qt::SkipEmptyParts);
-    
-    for (const QString& session : sessions) {
-      // Session name is everything before the first colon
-      QString session_name = session.split(':').first();
-      running_sessions.push_back(session_name.toStdString());
-      any_session_running = true;
+    const QString output = process.readAllStandardOutput();
+    const QStringList lines = output.split('\n', Qt::SkipEmptyParts);
+    for (const QString& line : lines) {
+      tmux_sessions.push_back(line.trimmed().toStdString());
     }
   }
-  
-  // Update button states
-  for (size_t i = 0; i < tmux_config_buttons_.size(); ++i) {
-    bool is_running = std::find(running_sessions.begin(), running_sessions.end(), 
-                               tmux_config_names_[i]) != running_sessions.end();
-    tmux_config_buttons_[i]->setChecked(is_running);
-    
-    // Change button text to indicate running state
-    QString button_text = QString::fromStdString(tmux_config_names_[i]);
+
+  running_configs_.clear();
+  for (const string& plan : config_names_) {
+    if (std::find(tmux_sessions.begin(), tmux_sessions.end(), plan) != tmux_sessions.end()) {
+      running_configs_.push_back(plan);
+    }
+  }
+  config_busy_ = false;
+  for (size_t i = 0; i < config_buttons_.size(); ++i) {
+    const bool is_running =
+        std::find(running_configs_.begin(), running_configs_.end(), config_names_[i]) !=
+        running_configs_.end();
+    config_buttons_[i]->setChecked(is_running);
+    config_buttons_[i]->setEnabled(true);
+    QString text = QString::fromStdString(config_names_[i]);
     if (is_running) {
-      button_text += " (Running)";
+      text += " (Running)";
     }
-    tmux_config_buttons_[i]->setText(button_text);
+    config_buttons_[i]->setText(text);
   }
-  
-  // Enable/disable stop button based on whether any session is running
-  stop_config_button_->setEnabled(any_session_running);
-}
-
-bool MainWindow::IsGuiNodeRunning() {
-  QProcess process;
-  process.start("ros2", QStringList() << "node" << "list");
-  process.waitForFinished(3000);
-  
-  if (process.exitCode() == 0) {
-    QString output = process.readAllStandardOutput();
-    return output.contains("/ut_automata_gui");
-  }
-  return false;
-}
-
-std::string MainWindow::CreateTmuxConfigWithoutGui(const std::string& config_name) {
-  QString original_path = QString("/home/orin/roboracer_ws/tmux/%1/.tmuxinator.yaml").arg(QString::fromStdString(config_name));
-  
-  QFile original_file(original_path);
-  if (!original_file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-    return ""; // Return empty string on error
-  }
-  
-  QTextStream in(&original_file);
-  QString content = in.readAll();
-  original_file.close();
-  
-  // Remove lines containing "ros2 run ut_automata gui"
-  QStringList lines = content.split('\n');
-  QStringList filtered_lines;
-  
-  for (const QString& line : lines) {
-    if (!line.contains("ros2 run ut_automata gui")) {
-      filtered_lines.append(line);
+  stop_config_button_->setEnabled(!running_configs_.empty());
+  if (config_status_label_) {
+    if (!running_configs_.empty()) {
+      QStringList running_list;
+      for (const string& name : running_configs_) {
+        running_list << QString::fromStdString(name);
+      }
+      config_status_label_->setText("Running (direct mode): " + running_list.join(", "));
+    } else {
+      config_status_label_->setText("Idle (direct mode)");
     }
   }
-  
-  // Create temporary file
-  QTemporaryFile* temp_file = new QTemporaryFile();
-  temp_file->setFileTemplate(QString("/tmp/tmux_%1_nogui_XXXXXX.yaml").arg(QString::fromStdString(config_name)));
-  temp_file->setAutoRemove(false); // We'll clean it up manually later
-  
-  if (!temp_file->open()) {
-    delete temp_file;
-    return "";
-  }
-  
-  QTextStream out(temp_file);
-  out << filtered_lines.join('\n');
-  temp_file->close();
-  
-  std::string temp_path = temp_file->fileName().toStdString();
-  delete temp_file;
-  return temp_path;
 }
 
-void MainWindow::StartTmuxConfiguration() {
+void MainWindow::StartAirfieldConfiguration() {
   QPushButton* button = qobject_cast<QPushButton*>(sender());
   if (!button) return;
-  
-  // Find which configuration was clicked
-  for (size_t i = 0; i < tmux_config_buttons_.size(); ++i) {
-    if (tmux_config_buttons_[i] == button) {
-      std::string config_name = tmux_config_names_[i];
-      
-      // Check if GUI node is already running
-      bool gui_running = IsGuiNodeRunning();
-      
-      if (gui_running) {
-        // Create a temporary config without GUI
-        std::string temp_config_path = CreateTmuxConfigWithoutGui(config_name);
-        if (!temp_config_path.empty()) {
-          std::string command = "tmuxinator start -p " + temp_config_path + 
-                               " --name " + config_name + 
-                               " && rm " + temp_config_path; // Clean up temp file
-          Exec(command);
-        } else {
-          printf("Error: Could not create temporary config without GUI\n");
+
+  for (size_t i = 0; i < config_buttons_.size(); ++i) {
+    if (config_buttons_[i] != button) {
+      continue;
+    }
+    const string plan = config_names_[i];
+    const bool already_running =
+        std::find(running_configs_.begin(), running_configs_.end(), plan) !=
+        running_configs_.end();
+    if (already_running) {
+      button->setChecked(true);
+      return;
+    }
+
+    QJsonObject req;
+    req["action"] = "start";
+    req["plan"] = QString::fromStdString(plan);
+    req["caller_display"] = QString::fromStdString(GetCallerDisplay());
+
+    QJsonObject resp;
+    if (SendPlanControlRequest(req, &resp)) {
+      if (resp.value("ok").toBool()) {
+        config_busy_ = true;
+        for (QPushButton* btn : config_buttons_) {
+          btn->setEnabled(false);
+        }
+        stop_config_button_->setEnabled(false);
+        if (config_status_label_) {
+          config_status_label_->setText(
+              QString("Starting %1...").arg(QString::fromStdString(plan)));
         }
       } else {
-        // Use original config
-        std::string command = "cd /home/orin/roboracer_ws/tmux/" + config_name + " && tmuxinator start";
-        Exec(command);
+        button->setChecked(false);
+        if (config_status_label_) {
+          config_status_label_->setText("Error: " + resp.value("error").toString());
+        }
       }
-      break;
+      return;
     }
+
+    if (qgetenv("IN_AIRFIELD_CONTAINER").isEmpty()) {
+      const string ws = GetWorkspaceDir();
+      const string cmd =
+          "cd \"" + ws + "\" && PATH=\"$HOME/.local/bin:$PATH\" "
+          "airfield project down --timeout 20 && "
+          "airfield project up --no-launch \"" + plan + "\" && "
+          "tmuxinator start -p \"" + ws + "/.airfield/" + plan + ".tmuxinator.yml\" --no-attach";
+      Exec(cmd);
+      if (config_status_label_) {
+        config_status_label_->setText(
+            QString("Starting %1...").arg(QString::fromStdString(plan)));
+      }
+      return;
+    }
+
+    button->setChecked(false);
+    if (config_status_label_) {
+      config_status_label_->setText(
+          "Host plan controller offline\n(start roboracer-plan-control.service)");
+    }
+    return;
   }
 }
 
-void MainWindow::StopTmuxConfiguration() {
-  // Get list of running tmux sessions and kill each one individually
-  QProcess process;
-  process.start("tmux", QStringList() << "ls");
-  process.waitForFinished(1000);
-  
-  if (process.exitCode() == 0) {
-    QString output = process.readAllStandardOutput();
-    QStringList sessions = output.split('\n', Qt::SkipEmptyParts);
-    
-    for (const QString& session : sessions) {
-      // Session name is everything before the first colon
-      QString session_name = session.split(':').first();
-      std::string kill_command = "tmux kill-session -t " + session_name.toStdString();
-      Exec(kill_command);
+void MainWindow::StopAirfieldConfiguration() {
+  QJsonObject resp;
+  if (SendPlanControlRequest(QJsonObject{{"action", "stop"}}, &resp)) {
+    if (resp.value("ok").toBool()) {
+      config_busy_ = true;
+      for (QPushButton* btn : config_buttons_) {
+        btn->setEnabled(false);
+      }
+      stop_config_button_->setEnabled(false);
+      if (config_status_label_) {
+        config_status_label_->setText("Stopping...");
+      }
+    } else if (config_status_label_) {
+      config_status_label_->setText("Error: " + resp.value("error").toString());
     }
+    return;
+  }
+
+  if (qgetenv("IN_AIRFIELD_CONTAINER").isEmpty()) {
+    const string ws = GetWorkspaceDir();
+    Exec("cd \"" + ws + "\" && PATH=\"$HOME/.local/bin:$PATH\" airfield project down --timeout 20");
+    if (config_status_label_) {
+      config_status_label_->setText("Stopping...");
+    }
+    return;
+  }
+
+  if (config_status_label_) {
+    config_status_label_->setText(
+        "Host plan controller offline\n(start roboracer-plan-control.service)");
   }
 }
 

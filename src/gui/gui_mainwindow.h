@@ -217,9 +217,9 @@ public slots:
                         float throttle,
                         float steering);
   void UpdateCameraSlot(const QPixmap& image);
-  void UpdateTmuxConfigurations();
-  void StartTmuxConfiguration();
-  void StopTmuxConfiguration();
+  void UpdateAirfieldConfigurations();
+  void StartAirfieldConfiguration();
+  void StopAirfieldConfiguration();
   void UpdateRecordingStatusSlot(bool recording);
   void UpdateRecordingStateSlot(Led::RecordingState state);
   void UpdateTopicsToRecord();
@@ -269,10 +269,14 @@ private:
   // Disk space indicator
   DiskSpaceBar* disk_space_bar_;
   
-  // Tmux configuration widgets
-  std::vector<QPushButton*> tmux_config_buttons_;
+  // Airfield configuration widgets
+  std::vector<QPushButton*> config_buttons_;
   QPushButton* stop_config_button_;
-  std::vector<std::string> tmux_config_names_;
+  std::vector<std::string> config_names_;
+  std::vector<std::string> running_configs_;
+  QVBoxLayout* config_buttons_layout_;
+  QLabel* config_status_label_;
+  bool config_busy_;
   
   // Recording status
   StatusLed* recording_led_;
@@ -283,9 +287,7 @@ private:
   std::vector<std::string> selected_topics_;
   std::vector<QPushButton*> topic_buttons_;
   
-  // Helper functions for GUI-aware tmux configuration
-  bool IsGuiNodeRunning();
-  std::string CreateTmuxConfigWithoutGui(const std::string& config_name);
+  void RebuildConfigurationButtons(const std::vector<std::string>& plans);
 };
 
 
