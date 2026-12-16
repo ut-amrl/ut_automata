@@ -330,19 +330,17 @@ void PrintManualPairingInstructions(bool btctl_unavailable) {
               << std::endl;
   }
   std::cout << "\nIn a plain SSH shell on the car (not inside a container):\n"
-            << "  1. (PS4 clones only) Plug in over USB once "
-               "(ls /sys/class/power_supply/ shows\n"
-            << "     ps-controller-battery-<MAC>), then unplug. Genuine Sony "
-               "PS4/PS5 controllers can skip USB.\n"
-            << "  2. Put the controller in pairing mode until the light bar "
-               "double-blinks:\n"
-            << "       - PS4 (DualShock 4): hold Share + PS (~5 s)\n"
-            << "       - PS5 (DualSense):   hold Create + PS (~5 s)\n"
-            << "  3. Pair, trust, and connect on the host (or plug in via USB):\n"
+            << "  1. Plug the PS4 controller in via USB to run the clone "
+               "activation handshake\n"
+            << "     and get its MAC (ls /sys/class/power_supply/ -> "
+               "ps-controller-battery-<MAC>),\n"
+            << "     then unplug. (Leaving it plugged in over USB also works "
+               "directly.)\n"
+            << "  2. Hold Share + PS (~5 s) until the light bar double-blinks.\n"
+            << "  3. Pair, trust, and connect on the host:\n"
             << "       bluetoothctl\n"
             << "         scan on\n"
-            << "         # wait for [NEW] Device <MAC> Wireless Controller / "
-               "DualSense Wireless Controller\n"
+            << "         # wait for [NEW] Device <MAC> Wireless Controller\n"
             << "         pair <MAC>\n"
             << "         trust <MAC>\n"
             << "         connect <MAC>\n"
@@ -373,8 +371,7 @@ void EnableBluetoothPairingMode() {
   
   std::cout << "Bluetooth adapter is now discoverable and pairable." << std::endl;
   std::cout << "Please put your controller in pairing mode now." << std::endl;
-  std::cout << "For PS4 controllers (DualShock 4): Hold Share + PS (~5 s) until light flashes." << std::endl;
-  std::cout << "For PS5 controllers (DualSense): Hold Create + PS (~5 s) until light flashes." << std::endl;
+  std::cout << "For PS4 controllers: Hold Share + PS (~5 s) until light flashes." << std::endl;
   std::cout << "For Xbox controllers: Hold Xbox + Connect button until light flashes." << std::endl;
   std::cout << "Waiting for controller connection..." << std::endl;
   std::cout << "\nNOTE: Once paired, this computer will remember THIS controller only." << std::endl;
