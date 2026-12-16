@@ -87,6 +87,8 @@ void SaveControllerMAC(const string& mac_address);
 string LoadSavedControllerMAC();
 void EnableBluetoothPairingMode();
 bool WaitForBluetoothController(int timeout_seconds);
+bool HasWorkingBluetoothctl();
+void PrintManualPairingInstructions(bool btctl_unavailable);
 
 struct JoystickInfo {
   string device_path;
@@ -315,6 +317,47 @@ bool IsBluetoothControllerConnected() {
   return false;
 }
 
+bool HasWorkingBluetoothctl() {
+  return system("command -v bluetoothctl >/dev/null 2>&1 && "
+                "bluetoothctl show >/dev/null 2>&1") == 0;
+}
+
+void PrintManualPairingInstructions(bool btctl_unavailable) {
+  std::cout << "\n=== Manual Controller Pairing Instructions ===" << std::endl;
+  if (btctl_unavailable) {
+    std::cout << "NOTE: Bluetooth pairing is not available inside this container, "
+                 "and Docker does not hot-plug new /dev/input/js* devices after startup."
+              << std::endl;
+  }
+  std::cout << "\nIn a plain SSH shell on the car (not inside a container):\n"
+            << "  1. (PS4 clones only) Plug in over USB once "
+               "(ls /sys/class/power_supply/ shows\n"
+            << "     ps-controller-battery-<MAC>), then unplug. Genuine Sony "
+               "PS4/PS5 controllers can skip USB.\n"
+            << "  2. Put the controller in pairing mode until the light bar "
+               "double-blinks:\n"
+            << "       - PS4 (DualShock 4): hold Share + PS (~5 s)\n"
+            << "       - PS5 (DualSense):   hold Create + PS (~5 s)\n"
+            << "  3. Pair, trust, and connect on the host (or plug in via USB):\n"
+            << "       bluetoothctl\n"
+            << "         scan on\n"
+            << "         # wait for [NEW] Device <MAC> Wireless Controller / "
+               "DualSense Wireless Controller\n"
+            << "         pair <MAC>\n"
+            << "         trust <MAC>\n"
+            << "         connect <MAC>\n"
+            << "         scan off\n"
+            << "         quit\n"
+            << "  4. Confirm a controller node (usually /dev/input/js1, since "
+               "/dev/input/js0 is the\n"
+            << "     touchscreen) appeared on the host:  ls -l /dev/input/js*\n"
+            << "  5. Restart this joystick container so Docker maps the new "
+               "/dev/input/js* device:\n"
+            << "       press Ctrl-C, then Up Arrow + Enter in this pane\n"
+            << "       (or run: airfield project down && airfield project up <plan>)\n"
+            << std::endl;
+}
+
 // Function to put system in Bluetooth discoverable/pairable mode
 void EnableBluetoothPairingMode() {
   std::cout << "\n=== Bluetooth Controller Setup ===" << std::endl;
@@ -330,7 +373,8 @@ void EnableBluetoothPairingMode() {
   
   std::cout << "Bluetooth adapter is now discoverable and pairable." << std::endl;
   std::cout << "Please put your controller in pairing mode now." << std::endl;
-  std::cout << "For PS4/PS5 controllers: Hold Share + PS button until light flashes." << std::endl;
+  std::cout << "For PS4 controllers (DualShock 4): Hold Share + PS (~5 s) until light flashes." << std::endl;
+  std::cout << "For PS5 controllers (DualSense): Hold Create + PS (~5 s) until light flashes." << std::endl;
   std::cout << "For Xbox controllers: Hold Xbox + Connect button until light flashes." << std::endl;
   std::cout << "Waiting for controller connection..." << std::endl;
   std::cout << "\nNOTE: Once paired, this computer will remember THIS controller only." << std::endl;
@@ -406,7 +450,9 @@ int main(int argc, char** argv) {
     }
   }
 
-  if (is_jetson && !joystick_already_present) {
+  const bool has_btctl = HasWorkingBluetoothctl();
+
+  if (is_jetson && !joystick_already_present && has_btctl) {
     std::cout << "Running on Jetson device - checking for Bluetooth controllers..." << std::endl;
     
     // First, check if we have a saved controller MAC address
@@ -472,9 +518,7 @@ int main(int argc, char** argv) {
   
   if (selected_device.empty()) {
     std::cout << "No suitable joystick devices found. Waiting for connection..." << std::endl;
-    if (is_jetson) {
-      std::cout << "Try pairing a Bluetooth controller or connecting a USB controller." << std::endl;
-    }
+    PrintManualPairingInstructions(!has_btctl);
     
     // Loop until a device is found
     while (selected_device.empty() && rclcpp::ok()) {
@@ -500,6 +544,11 @@ int main(int argc, char** argv) {
         // std::cout << "." << std::flush;
       }
     }
+  }
+
+  if (selected_device.empty() || !rclcpp::ok()) {
+    if (rclcpp::ok()) rclcpp::shutdown();
+    return 0;
   }
   
   std::cout << "=== Connecting to selected joystick ===" << std::endl;
