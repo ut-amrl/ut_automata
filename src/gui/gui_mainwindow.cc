@@ -66,6 +66,7 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QScrollArea>
+#include <QScrollBar>
 
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/image.hpp"
@@ -523,13 +524,58 @@ MainWindow::MainWindow(QWidget* parent) :
     QScrollArea* plans_scroll = new QScrollArea();
     plans_scroll->setWidgetResizable(true);
     plans_scroll->setFrameShape(QFrame::NoFrame);
+    plans_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    plans_scroll->verticalScrollBar()->setStyleSheet(
+        "QScrollBar:vertical { width: 40px; background: #e0e0e0; margin: 0px; }"
+        "QScrollBar::handle:vertical { background: #606060; min-height: 48px; border-radius: 6px; }"
+        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }");
     QWidget* buttons_container = new QWidget();
     config_buttons_layout_ = new QVBoxLayout(buttons_container);
     config_buttons_layout_->setContentsMargins(0, 0, 8, 0);
     config_buttons_layout_->setSpacing(8);
     config_buttons_layout_->addStretch();
     plans_scroll->setWidget(buttons_container);
-    left_layout->addWidget(plans_scroll, 1);
+
+    QFont scroll_btn_font("Arial", 22, QFont::Bold);
+    QPushButton* scroll_up_btn = new QPushButton(QString::fromUtf8("\u25b2"));
+    scroll_up_btn->setFont(scroll_btn_font);
+    scroll_up_btn->setFixedWidth(56);
+    scroll_up_btn->setMinimumHeight(64);
+    scroll_up_btn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+    scroll_up_btn->setFocusPolicy(Qt::NoFocus);
+    scroll_up_btn->setAutoRepeat(true);
+    scroll_up_btn->setAutoRepeatDelay(250);
+    scroll_up_btn->setAutoRepeatInterval(80);
+
+    QPushButton* scroll_down_btn = new QPushButton(QString::fromUtf8("\u25bc"));
+    scroll_down_btn->setFont(scroll_btn_font);
+    scroll_down_btn->setFixedWidth(56);
+    scroll_down_btn->setMinimumHeight(64);
+    scroll_down_btn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+    scroll_down_btn->setFocusPolicy(Qt::NoFocus);
+    scroll_down_btn->setAutoRepeat(true);
+    scroll_down_btn->setAutoRepeatDelay(250);
+    scroll_down_btn->setAutoRepeatInterval(80);
+
+    connect(scroll_up_btn, &QPushButton::clicked, [plans_scroll]() {
+      QScrollBar* bar = plans_scroll->verticalScrollBar();
+      bar->setValue(bar->value() - 120);
+    });
+    connect(scroll_down_btn, &QPushButton::clicked, [plans_scroll]() {
+      QScrollBar* bar = plans_scroll->verticalScrollBar();
+      bar->setValue(bar->value() + 120);
+    });
+
+    QVBoxLayout* scroll_btns_layout = new QVBoxLayout();
+    scroll_btns_layout->setSpacing(8);
+    scroll_btns_layout->addWidget(scroll_up_btn);
+    scroll_btns_layout->addWidget(scroll_down_btn);
+
+    QHBoxLayout* plans_area_layout = new QHBoxLayout();
+    plans_area_layout->setSpacing(8);
+    plans_area_layout->addWidget(plans_scroll, 1);
+    plans_area_layout->addLayout(scroll_btns_layout, 0);
+    left_layout->addLayout(plans_area_layout, 1);
     left_widget->setLayout(left_layout);
     
     // Right side - Control buttons and status
