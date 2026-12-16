@@ -220,6 +220,7 @@ public slots:
   void UpdateAirfieldConfigurations();
   void StartAirfieldConfiguration();
   void StopAirfieldConfiguration();
+  void StartVncServer();
   void UpdateRecordingStatusSlot(bool recording);
   void UpdateRecordingStateSlot(Led::RecordingState state);
   void UpdateTopicsToRecord();
@@ -278,6 +279,11 @@ private:
   QLabel* config_status_label_;
   bool config_busy_;
   
+  // VNC server status & start button
+  Led* vnc_led_;
+  QLabel* vnc_label_;
+  QPushButton* start_vnc_button_;
+
   // Recording status
   StatusLed* recording_led_;
   QWidget* recorder_widget_;
@@ -288,6 +294,7 @@ private:
   std::vector<QPushButton*> topic_buttons_;
   
   void RebuildConfigurationButtons(const std::vector<std::string>& plans);
+  void UpdateVncIndicator(bool running, int port, bool starting, bool can_start);
 };
 
 

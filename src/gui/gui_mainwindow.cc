@@ -20,6 +20,8 @@
 //========================================================================
 
 #include <arpa/inet.h>
+#include <fcntl.h>
+#include <sys/select.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/socket.h>
@@ -224,36 +226,75 @@ string GetCallerDisplay() {
   return display;
 }
 
-vector<string> GetIPAddresses(bool ignore_lo) {
-  static const bool kGetIPV6 = false;
-  vector<string> ips;
-  struct ifaddrs * ifAddrStruct=NULL;
-  struct ifaddrs * ifa=NULL;
-  void * tmpAddrPtr=NULL;
+string GetWifiAndWgIPs() {
+  string wifi_ip;
+  string wg_ip;
+  struct ifaddrs* if_addrs = nullptr;
+  if (getifaddrs(&if_addrs) != 0 || if_addrs == nullptr) {
+    return "WiFi: --\nwg0: --";
+  }
 
-  getifaddrs(&ifAddrStruct);
-
-  for (ifa = ifAddrStruct; ifa != NULL; ifa = ifa->ifa_next) {
-    if (!ifa->ifa_addr) continue;
-    if (ignore_lo && string(ifa->ifa_name) == string("lo")) continue;
-    if (ifa->ifa_addr->sa_family == AF_INET) {
-      // is a valid IP4 Address
-      tmpAddrPtr=&((struct sockaddr_in *)ifa->ifa_addr)->sin_addr;
-      char addressBuffer[INET_ADDRSTRLEN];
-      inet_ntop(AF_INET, tmpAddrPtr, addressBuffer, INET_ADDRSTRLEN);
-      ips.push_back(
-          string(ifa->ifa_name) + " : " + string(addressBuffer));
-    } else if (kGetIPV6 && ifa->ifa_addr->sa_family == AF_INET6) {
-      // is a valid IP6 Address
-      tmpAddrPtr=&((struct sockaddr_in6 *)ifa->ifa_addr)->sin6_addr;
-      char addressBuffer[INET6_ADDRSTRLEN];
-      inet_ntop(AF_INET6, tmpAddrPtr, addressBuffer, INET6_ADDRSTRLEN);
-      ips.push_back(
-          string(ifa->ifa_name) + " : " + string(addressBuffer));
+  for (struct ifaddrs* ifa = if_addrs; ifa != nullptr; ifa = ifa->ifa_next) {
+    if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET || !ifa->ifa_name) {
+      continue;
+    }
+    const string name(ifa->ifa_name);
+    char buf[INET_ADDRSTRLEN];
+    void* addr_ptr = &reinterpret_cast<struct sockaddr_in*>(ifa->ifa_addr)->sin_addr;
+    if (!inet_ntop(AF_INET, addr_ptr, buf, sizeof(buf))) {
+      continue;
+    }
+    if (name.rfind("wl", 0) == 0 && wifi_ip.empty()) {
+      wifi_ip = string(buf);
+    } else if (name == "wg0" && wg_ip.empty()) {
+      wg_ip = string(buf);
     }
   }
-  if (ifAddrStruct!=NULL) freeifaddrs(ifAddrStruct);
-  return ips;
+  freeifaddrs(if_addrs);
+
+  return "WiFi: " + (wifi_ip.empty() ? "--" : wifi_ip) + "\n" +
+         "wg0: " + (wg_ip.empty() ? "--" : wg_ip);
+}
+
+bool ProbeLocalPort(int port) {
+  const int fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) {
+    return false;
+  }
+  const int flags = fcntl(fd, F_GETFL, 0);
+  if (flags >= 0) {
+    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+  }
+  struct sockaddr_in addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(static_cast<uint16_t>(port));
+  inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+
+  int rc = connect(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr));
+  if (rc == 0) {
+    close(fd);
+    return true;
+  }
+  if (errno != EINPROGRESS) {
+    close(fd);
+    return false;
+  }
+  fd_set wfds;
+  FD_ZERO(&wfds);
+  FD_SET(fd, &wfds);
+  struct timeval tv{0, 150000};
+  rc = select(fd + 1, nullptr, &wfds, nullptr, &tv);
+  bool ok = false;
+  if (rc > 0) {
+    int so_err = 0;
+    socklen_t len = sizeof(so_err);
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &len) == 0 && so_err == 0) {
+      ok = true;
+    }
+  }
+  close(fd);
+  return ok;
 }
 
 }  // namespace
@@ -467,6 +508,9 @@ MainWindow::MainWindow(QWidget* parent) :
     config_buttons_layout_(nullptr),
     config_status_label_(nullptr),
     config_busy_(false),
+    vnc_led_(nullptr),
+    vnc_label_(nullptr),
+    start_vnc_button_(nullptr),
     recording_led_(nullptr),
     recorder_widget_(nullptr) {
   this->setWindowTitle("UT AUTOmataGUI");
@@ -479,22 +523,47 @@ MainWindow::MainWindow(QWidget* parent) :
   
   QPushButton* close_button = new QPushButton("Close");
   close_button->setFocusPolicy(Qt::NoFocus);
-  close_button->setFixedHeight(60);
+  close_button->setFixedHeight(52);
   QHBoxLayout* top_bar = new QHBoxLayout();
   QFont font("Arial");
   font.setPointSize(20);
+
+  QFont top_small_font("Arial", 12);
   ipaddr_label_ = new QLabel();
-  ipaddr_label_->setWordWrap(true);
+  ipaddr_label_->setFont(top_small_font);
+  ipaddr_label_->setWordWrap(false);
+
+  QWidget* vnc_widget = new QWidget();
+  QHBoxLayout* vnc_layout = new QHBoxLayout(vnc_widget);
+  vnc_layout->setContentsMargins(4, 0, 4, 0);
+  vnc_layout->setSpacing(6);
+  vnc_led_ = new Led(false);
+  vnc_led_->setFixedSize(24, 24);
+  vnc_label_ = new QLabel("VNC\nOff");
+  vnc_label_->setFont(top_small_font);
+  vnc_layout->addWidget(vnc_led_);
+  vnc_layout->addWidget(vnc_label_);
+
+  start_vnc_button_ = new QPushButton("Start VNC");
+  QFont vnc_btn_font("Arial", 13, QFont::Bold);
+  start_vnc_button_->setFont(vnc_btn_font);
+  start_vnc_button_->setFixedHeight(52);
+  start_vnc_button_->setFocusPolicy(Qt::NoFocus);
+  connect(start_vnc_button_, SIGNAL(clicked()), this, SLOT(StartVncServer()));
+
+  QFont status_font("Arial", 15);
   status_label_ = new QLabel("Mode: Autonomous\nBattery: 0V");
-  status_label_->setFont(font);
+  status_label_->setFont(status_font);
   status_label_->setAlignment(Qt::AlignHCenter);
   
   // Add recording indicator
   recording_led_ = new StatusLed("REC", true);  // true = use grey when off
-  recording_led_->setFixedHeight(60);
+  recording_led_->setFixedHeight(52);
   recording_led_->setVisible(false);  // Initially hidden until recorder node is detected
   
   top_bar->addWidget(ipaddr_label_);
+  top_bar->addWidget(vnc_widget);
+  top_bar->addWidget(start_vnc_button_);
   top_bar->addStretch();
   top_bar->addWidget(recording_led_);
   top_bar->addStretch();
@@ -793,11 +862,7 @@ void MainWindow::closeWindow() {
 }
 
 void MainWindow::UpdateIP() {
-  const vector<string> ips = GetIPAddresses(true);
-  string s;
-  for (const string& ip : ips) {
-    s = s + ip + "\n";
-  }
+  const string s = GetWifiAndWgIPs();
   ipaddr_label_->setText(QString::fromUtf8(s.c_str()));
   
   // Update disk space
@@ -921,6 +986,12 @@ void MainWindow::UpdateAirfieldConfigurations() {
       }
     }
 
+    UpdateVncIndicator(
+        resp.value("vnc_running").toBool(),
+        resp.value("vnc_port").toInt(),
+        resp.value("vnc_starting").toBool(),
+        true);
+
     config_busy_ = resp.value("busy").toBool();
     const QString busy_action = resp.value("busy_action").toString();
     const QString last_error = resp.value("last_error").toString();
@@ -962,6 +1033,8 @@ void MainWindow::UpdateAirfieldConfigurations() {
   RebuildConfigurationButtons(plans);
 
   const bool in_container = !qgetenv("IN_AIRFIELD_CONTAINER").isEmpty();
+  const bool vnc_open = ProbeLocalPort(5909);
+  UpdateVncIndicator(vnc_open, vnc_open ? 5909 : 0, false, !in_container);
   if (in_container) {
     running_configs_.clear();
     config_busy_ = false;
@@ -1037,6 +1110,9 @@ void MainWindow::StartAirfieldConfiguration() {
         running_configs_.end();
     if (already_running) {
       button->setChecked(true);
+      if (tab_widget_) {
+        tab_widget_->setCurrentIndex(0);
+      }
       return;
     }
 
@@ -1056,6 +1132,9 @@ void MainWindow::StartAirfieldConfiguration() {
         if (config_status_label_) {
           config_status_label_->setText(
               QString("Starting %1...").arg(QString::fromStdString(plan)));
+        }
+        if (tab_widget_) {
+          tab_widget_->setCurrentIndex(0);
         }
       } else {
         button->setChecked(false);
@@ -1077,6 +1156,9 @@ void MainWindow::StartAirfieldConfiguration() {
       if (config_status_label_) {
         config_status_label_->setText(
             QString("Starting %1...").arg(QString::fromStdString(plan)));
+      }
+      if (tab_widget_) {
+        tab_widget_->setCurrentIndex(0);
       }
       return;
     }
@@ -1120,6 +1202,45 @@ void MainWindow::StopAirfieldConfiguration() {
   if (config_status_label_) {
     config_status_label_->setText(
         "Host plan controller offline\n(start roboracer-plan-control.service)");
+  }
+}
+
+void MainWindow::UpdateVncIndicator(bool running, int port, bool starting, bool can_start) {
+  if (!vnc_led_ || !vnc_label_ || !start_vnc_button_) {
+    return;
+  }
+  vnc_led_->SetStatus(running);
+  if (running) {
+    vnc_label_->setText(QString("VNC\n:%1").arg(port > 0 ? port : 5909));
+    start_vnc_button_->setVisible(false);
+  } else {
+    vnc_label_->setText(starting ? "VNC\nStarting" : "VNC\nOff");
+    start_vnc_button_->setVisible(true);
+    start_vnc_button_->setEnabled(can_start && !starting);
+    start_vnc_button_->setText(starting ? "Starting..." : "Start VNC");
+  }
+}
+
+void MainWindow::StartVncServer() {
+  QJsonObject resp;
+  if (SendPlanControlRequest(QJsonObject{{"action", "start_vnc"}}, &resp)) {
+    if (resp.value("ok").toBool()) {
+      if (resp.value("already_running").toBool()) {
+        UpdateVncIndicator(true, resp.value("vnc_port").toInt(), false, true);
+      } else {
+        UpdateVncIndicator(false, 0, true, true);
+      }
+    } else if (config_status_label_) {
+      config_status_label_->setText("VNC Error: " + resp.value("error").toString());
+    }
+    return;
+  }
+
+  if (qgetenv("IN_AIRFIELD_CONTAINER").isEmpty()) {
+    const string ws = GetWorkspaceDir();
+    Exec("cd \"" + ws + "\" && PATH=\"$HOME/.local/bin:$PATH\" "
+         "airfield package cmd vnc -- bash -lc '$HOME/roboracer_ws/scripts/vnc'");
+    UpdateVncIndicator(false, 0, true, true);
   }
 }
 
