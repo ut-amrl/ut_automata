@@ -43,6 +43,8 @@
 
 #include <QApplication>
 #include <QDesktopWidget>
+#include <QAbstractButton>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QBoxLayout>
 #include <QLabel>
@@ -1108,6 +1110,26 @@ void MainWindow::StartAirfieldConfiguration() {
     const bool already_running =
         std::find(running_configs_.begin(), running_configs_.end(), plan) !=
         running_configs_.end();
+    if (plan == "car_calibration") {
+      button->setChecked(already_running);
+      QMessageBox msg_box(this);
+      msg_box.setIcon(QMessageBox::Information);
+      msg_box.setWindowTitle("Terminal Required");
+      msg_box.setText(
+          "car_calibration runs an interactive calibration script and must be launched from a terminal (e.g. over SSH):\n\n"
+          "  cd ~/roboracer_ws\n"
+          "  airfield project down\n"
+          "  airfield project up car_calibration");
+      msg_box.setStandardButtons(QMessageBox::Ok);
+      QFont msg_font("Arial", 14);
+      msg_box.setFont(msg_font);
+      if (QAbstractButton* ok_btn = msg_box.button(QMessageBox::Ok)) {
+        ok_btn->setFont(msg_font);
+        ok_btn->setMinimumSize(100, 48);
+      }
+      msg_box.exec();
+      return;
+    }
     if (already_running) {
       button->setChecked(true);
       if (tab_widget_) {
