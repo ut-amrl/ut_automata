@@ -40,6 +40,8 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 
 #include <QApplication>
 #include <QDesktopWidget>
@@ -218,6 +220,56 @@ bool SendPlanControlRequest(const QJsonObject& req, QJsonObject* resp) {
   }
   *resp = doc.object();
   return true;
+}
+
+double MonotonicSeconds() {
+  using Clock = std::chrono::steady_clock;
+  return std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
+}
+
+float Estimate3SLipoSocPct(float voltage) {
+  static constexpr struct {
+    float v;
+    float soc;
+  } kCurve[] = {
+      {12.60f, 100.0f},
+      {12.45f, 95.0f},
+      {12.33f, 90.0f},
+      {12.06f, 80.0f},
+      {11.85f, 70.0f},
+      {11.61f, 60.0f},
+      {11.52f, 50.0f},
+      {11.40f, 40.0f},
+      {11.31f, 30.0f},
+      {11.19f, 20.0f},
+      {11.07f, 10.0f},
+      {10.83f, 5.0f},
+      {10.20f, 0.0f},
+  };
+  constexpr int n = static_cast<int>(sizeof(kCurve) / sizeof(kCurve[0]));
+  if (voltage >= kCurve[0].v) return 100.0f;
+  if (voltage <= kCurve[n - 1].v) return 0.0f;
+  for (int i = 0; i < n - 1; ++i) {
+    if (voltage >= kCurve[i + 1].v) {
+      const float span = kCurve[i].v - kCurve[i + 1].v;
+      const float t = (span > 0.0f) ? (voltage - kCurve[i + 1].v) / span : 0.0f;
+      return kCurve[i + 1].soc + t * (kCurve[i].soc - kCurve[i + 1].soc);
+    }
+  }
+  return 0.0f;
+}
+
+QString FormatRemainingTime(float minutes) {
+  if (minutes < 1.0f) {
+    return "<1m";
+  }
+  const int total_min = static_cast<int>(std::lround(minutes));
+  if (total_min < 60) {
+    return QString("~%1m").arg(total_min);
+  }
+  const int hours = total_min / 60;
+  const int mins = total_min % 60;
+  return QString("~%1h%2m").arg(hours).arg(mins, 2, 10, QChar('0'));
 }
 
 string GetCallerDisplay() {
@@ -434,6 +486,78 @@ void DiskSpaceBar::paintEvent(QPaintEvent* event) {
   }
 }
 
+BatteryBar::BatteryBar(int num_slots, QWidget* parent)
+    : QWidget(parent), num_slots_(num_slots), soc_pct_(0.0f), valid_(false) {
+  setFixedSize(104, 22);
+}
+
+void BatteryBar::SetCharge(float soc_pct, bool valid) {
+  const float clamped = std::max(0.0f, std::min(100.0f, soc_pct));
+  if (valid_ == valid && std::fabs(soc_pct_ - clamped) < 0.25f) {
+    return;
+  }
+  valid_ = valid;
+  soc_pct_ = clamped;
+  update();
+}
+
+void BatteryBar::paintEvent(QPaintEvent* /*event*/) {
+  QPainter painter(this);
+  painter.setRenderHint(QPainter::Antialiasing, false);
+
+  const int nub_w = 5;
+  const int body_w = width() - nub_w - 1;
+  const int body_h = height() - 2;
+  const QRect body_rect(0, 1, body_w, body_h);
+
+  painter.fillRect(body_rect, QColor(245, 245, 245));
+  painter.setPen(QPen(QColor(60, 60, 60), 1));
+  painter.drawRect(body_rect);
+
+  const int nub_h = std::max(6, body_h / 2);
+  const int nub_y = 1 + (body_h - nub_h) / 2;
+  painter.fillRect(QRect(body_w + 1, nub_y, nub_w - 1, nub_h), QColor(60, 60, 60));
+
+  int filled_slots = 0;
+  if (valid_) {
+    const float slot_step = 100.0f / static_cast<float>(num_slots_);
+    filled_slots = static_cast<int>(std::lround(soc_pct_ / slot_step));
+    if (soc_pct_ > 0.0f && filled_slots < 1) {
+      filled_slots = 1;
+    }
+    filled_slots = std::max(0, std::min(num_slots_, filled_slots));
+  }
+
+  QColor fill_color(170, 170, 170);
+  if (valid_) {
+    if (soc_pct_ >= 50.0f) {
+      fill_color = QColor(0, 195, 0);
+    } else if (soc_pct_ >= 25.0f) {
+      fill_color = QColor(255, 165, 0);
+    } else {
+      fill_color = QColor(235, 40, 40);
+    }
+  }
+
+  const int pad = 3;
+  const int gap = 2;
+  const int inner_w = body_w - 2 * pad + 1;
+  const int inner_h = body_h - 2 * pad + 1;
+  const int slot_w = std::max(3, (inner_w - (num_slots_ - 1) * gap) / num_slots_);
+  const int total_slots_w = num_slots_ * slot_w + (num_slots_ - 1) * gap;
+  const int start_x = pad + std::max(0, (inner_w - total_slots_w) / 2);
+
+  for (int i = 0; i < num_slots_; ++i) {
+    const int x = start_x + i * (slot_w + gap);
+    const QRect slot_rect(x, 1 + pad, slot_w, inner_h);
+    if (valid_ && i < filled_slots) {
+      painter.fillRect(slot_rect, fill_color);
+    } else {
+      painter.fillRect(slot_rect, QColor(215, 215, 215));
+    }
+  }
+}
+
 RealStatus::RealStatus(bool horizontal) : horizontal_(horizontal), value_(0) {
   if (horizontal) {
     setFixedHeight(48);
@@ -505,6 +629,12 @@ MainWindow::MainWindow(QWidget* parent) :
     main_layout_(nullptr),
     display_(nullptr),
     status_label_(nullptr),
+    battery_bar_(nullptr),
+    battery_label_(nullptr),
+    smoothed_voltage_(0.0f),
+    has_battery_sample_(false),
+    battery_start_time_s_(0.0),
+    battery_start_soc_(0.0f),
     disk_space_bar_(nullptr),
     stop_config_button_(nullptr),
     config_buttons_layout_(nullptr),
@@ -526,11 +656,12 @@ MainWindow::MainWindow(QWidget* parent) :
   QPushButton* close_button = new QPushButton("Close");
   close_button->setFocusPolicy(Qt::NoFocus);
   close_button->setFixedHeight(52);
+  close_button->setFont(QFont("Arial", 12));
   QHBoxLayout* top_bar = new QHBoxLayout();
   QFont font("Arial");
   font.setPointSize(20);
 
-  QFont top_small_font("Arial", 12);
+  QFont top_small_font("Arial", 11);
   ipaddr_label_ = new QLabel();
   ipaddr_label_->setFont(top_small_font);
   ipaddr_label_->setWordWrap(false);
@@ -538,25 +669,42 @@ MainWindow::MainWindow(QWidget* parent) :
   QWidget* vnc_widget = new QWidget();
   QHBoxLayout* vnc_layout = new QHBoxLayout(vnc_widget);
   vnc_layout->setContentsMargins(4, 0, 4, 0);
-  vnc_layout->setSpacing(6);
+  vnc_layout->setSpacing(5);
   vnc_led_ = new Led(false);
-  vnc_led_->setFixedSize(24, 24);
+  vnc_led_->setFixedSize(20, 20);
   vnc_label_ = new QLabel("VNC\nOff");
   vnc_label_->setFont(top_small_font);
   vnc_layout->addWidget(vnc_led_);
   vnc_layout->addWidget(vnc_label_);
 
   start_vnc_button_ = new QPushButton("Start VNC");
-  QFont vnc_btn_font("Arial", 13, QFont::Bold);
+  QFont vnc_btn_font("Arial", 12, QFont::Bold);
   start_vnc_button_->setFont(vnc_btn_font);
   start_vnc_button_->setFixedHeight(52);
   start_vnc_button_->setFocusPolicy(Qt::NoFocus);
   connect(start_vnc_button_, SIGNAL(clicked()), this, SLOT(StartVncServer()));
 
-  QFont status_font("Arial", 15);
-  status_label_ = new QLabel("Mode: Autonomous\nBattery: 0V");
-  status_label_->setFont(status_font);
+  QWidget* status_battery_widget = new QWidget();
+  QVBoxLayout* status_battery_layout = new QVBoxLayout(status_battery_widget);
+  status_battery_layout->setContentsMargins(0, 0, 0, 0);
+  status_battery_layout->setSpacing(2);
+
+  status_label_ = new QLabel("Drive: No VESC");
+  status_label_->setFont(QFont("Arial", 13, QFont::Bold));
+  status_label_->setStyleSheet("color: #666666;");
   status_label_->setAlignment(Qt::AlignHCenter);
+
+  QHBoxLayout* battery_row_layout = new QHBoxLayout();
+  battery_row_layout->setContentsMargins(0, 0, 0, 0);
+  battery_row_layout->setSpacing(6);
+  battery_bar_ = new BatteryBar(8);
+  battery_label_ = new QLabel("--V / --");
+  battery_label_->setFont(top_small_font);
+  battery_row_layout->addWidget(battery_bar_);
+  battery_row_layout->addWidget(battery_label_);
+
+  status_battery_layout->addWidget(status_label_);
+  status_battery_layout->addLayout(battery_row_layout);
   
   // Add recording indicator
   recording_led_ = new StatusLed("REC", true);  // true = use grey when off
@@ -569,7 +717,7 @@ MainWindow::MainWindow(QWidget* parent) :
   top_bar->addStretch();
   top_bar->addWidget(recording_led_);
   top_bar->addStretch();
-  top_bar->addWidget(status_label_);
+  top_bar->addWidget(status_battery_widget);
   top_bar->addStretch();
   top_bar->addWidget(close_button);
 
@@ -902,26 +1050,75 @@ void MainWindow::UpdateStatusSlot(int mode,
                                   bool imu_okay,
                                   float throttle,
                                   float steering) {
-  QString status("Status: ");
-  switch (mode) {
-    case 0: {
-      status += "Stop\n";
-    } break;
-    case 1: {
-      status += "Joy \n";
-    } break;
-    case 2: {
-      status += "Auto\n";
-    } break;
-    case 3: {
-      status += "Auto\n";
-    } break;
-    default: {
-      status += "UNKN\n";
-    } break;
+  QString drive_text;
+  QString drive_style;
+  if (!vesc_okay) {
+    drive_text = "Drive: No VESC";
+    drive_style = "color: #666666;";
+  } else {
+    switch (mode) {
+      case 0:
+        drive_text = "Drive: Disarmed";
+        drive_style = "color: #B36B00;";
+        break;
+      case 1:
+        drive_text = "Drive: Manual";
+        drive_style = "color: #0066CC;";
+        break;
+      case 2:
+        drive_text = "Drive: Auto";
+        drive_style = "color: #008800;";
+        break;
+      case 3:
+        drive_text = "Drive: Auto (Cont)";
+        drive_style = "color: #008800;";
+        break;
+      default:
+        drive_text = "Drive: Unknown";
+        drive_style = "color: #CC0000;";
+        break;
+    }
   }
-  status += "Battery: " + QString::number(battery, 'f', 1) + "V";
-  status_label_->setText(status);
+  status_label_->setText(drive_text);
+  status_label_->setStyleSheet(drive_style);
+
+  if (!vesc_okay || battery < 6.0f) {
+    has_battery_sample_ = false;
+    battery_bar_->SetCharge(0.0f, false);
+    battery_label_->setText("--V / --");
+  } else {
+    const double now_s = MonotonicSeconds();
+    if (!has_battery_sample_) {
+      has_battery_sample_ = true;
+      smoothed_voltage_ = battery;
+      battery_start_time_s_ = now_s;
+      battery_start_soc_ = Estimate3SLipoSocPct(battery);
+    } else {
+      smoothed_voltage_ = 0.15f * battery + 0.85f * smoothed_voltage_;
+    }
+
+    const float soc = Estimate3SLipoSocPct(smoothed_voltage_);
+    constexpr float kBaselineFullRuntimeMin = 90.0f;
+    const float baseline_rate = 100.0f / kBaselineFullRuntimeMin;
+    float effective_rate = baseline_rate;
+    const double elapsed_min = (now_s - battery_start_time_s_) / 60.0;
+    const float soc_drop = battery_start_soc_ - soc;
+    if (elapsed_min >= 3.0 && soc_drop >= 2.0f) {
+      const float observed_rate = std::max(
+          0.3f,
+          std::min(5.0f, soc_drop / static_cast<float>(elapsed_min)));
+      const float weight = static_cast<float>(std::min(1.0, elapsed_min / 15.0));
+      effective_rate = weight * observed_rate + (1.0f - weight) * baseline_rate;
+    }
+    const float est_minutes = (effective_rate > 0.0f) ? (soc / effective_rate) : 0.0f;
+
+    battery_bar_->SetCharge(soc, true);
+    battery_label_->setText(
+        QString("%1V / %2")
+            .arg(smoothed_voltage_, 0, 'f', 1)
+            .arg(FormatRemainingTime(est_minutes)));
+  }
+
   drive_led_->SetStatus(vesc_okay);
   lidar_led_->SetStatus(lidar_okay);
   joystick_led_->SetStatus(joystick_okay);

@@ -164,6 +164,22 @@ class DiskSpaceBar : public QWidget {
   QLabel* available_label_;
 };
 
+class BatteryBar : public QWidget {
+  Q_OBJECT
+
+ public:
+  explicit BatteryBar(int num_slots = 8, QWidget* parent = nullptr);
+  void SetCharge(float soc_pct, bool valid);
+
+ protected:
+  void paintEvent(QPaintEvent* event) override;
+
+ private:
+  int num_slots_;
+  float soc_pct_;
+  bool valid_;
+};
+
 class RealStatus : public QFrame {
   Q_OBJECT
 
@@ -266,6 +282,12 @@ private:
 
   // Robot status display.
   QLabel* status_label_;
+  BatteryBar* battery_bar_;
+  QLabel* battery_label_;
+  float smoothed_voltage_;
+  bool has_battery_sample_;
+  double battery_start_time_s_;
+  float battery_start_soc_;
   
   // Disk space indicator
   DiskSpaceBar* disk_space_bar_;
