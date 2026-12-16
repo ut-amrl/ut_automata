@@ -330,8 +330,8 @@ void PrintManualPairingInstructions(bool btctl_unavailable) {
               << std::endl;
   }
   std::cout << "\nIn a plain SSH shell on the car (not inside a container):\n"
-            << "  1. Run the 1-command pairing script:\n"
-            << "       ~/roboracer_ws/scripts/bluetooth_controller_manager.sh pair\n"
+            << "  1. Run the 1-command pairing command from ~/roboracer_ws:\n"
+            << "       airfield run pair-joystick\n"
             << "     (Or plug the PS4 controller in over USB directly.)\n"
             << "  2. Confirm a controller node appeared on the host (usually /dev/input/js1,\n"
             << "     since /dev/input/js0 is the touchscreen):  ls -l /dev/input/js*\n"
