@@ -335,9 +335,8 @@ void PrintManualPairingInstructions(bool btctl_unavailable) {
             << "     (Or plug the PS4 controller in over USB directly.)\n"
             << "  2. Confirm a controller node appeared on the host (usually /dev/input/js1,\n"
             << "     since /dev/input/js0 is the touchscreen):  ls -l /dev/input/js*\n"
-            << "  3. Restart this joystick container so Docker maps the new /dev/input/js* device:\n"
-            << "       press Ctrl-C, then Up Arrow + Enter in this pane\n"
-            << "       (or run: airfield project down && airfield project up <plan>)\n"
+            << "  3. Restart the Airfield plan so the new controller is picked up:\n"
+            << "       airfield project down && airfield project up <plan>\n"
             << std::endl;
 }
 
